@@ -20,11 +20,11 @@ from .attachments_deltas import (
 
 # Delta classss
 from .group_deltas import MessengerGroupDeltas
-from ..timestamps import TimestampDeltas
+from ..timestamps import MarkFolderSeen, MarkRead, MarkUnread
+from .wire_events import DeliveryReceiptDelta, ReadReceiptDelta
 
 from ..messagesData import MessageData
 from .payloads import DeltaMessageReply
-from ..typing import Typing 
 from ..presence import Presence
 
 
@@ -47,6 +47,8 @@ class NewMessageDelta(Struct, frozen=True, eq=False, tag="NewMessage", tag_field
 
 class NoOpDelta(Struct, frozen=True, eq=False, tag="NoOp", tag_field="class"):
     """"""
+
+TimestampDeltas = Union[ReadReceiptDelta, DeliveryReceiptDelta, MarkFolderSeen, MarkRead, MarkUnread]
 
 DeltaTypes = Union[NewMessageDelta, ClientPayload, NoOpDelta, TimestampDeltas, MessengerGroupDeltas]
 

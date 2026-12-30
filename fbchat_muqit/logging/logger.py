@@ -140,6 +140,11 @@ class FBChatLogger:
 
         self.logger = logging.getLogger(name)
         self.logger.setLevel(self._convert_level(level))
+        # Each FBChatLogger installs its own console handler.  Client loggers
+        # are children of the global "fbchat-muqit" logger, which also has a
+        # handler; leaving propagation enabled made every client log line print
+        # twice (once through its own handler and once through the parent).
+        self.logger.propagate = False
         self._add_custom_levels()
         self.logger.handlers.clear()
 
@@ -224,9 +229,88 @@ def get_logger() -> FBChatLogger:
     return global_logger
 
 def setup_logger(level: Union[int, str, LogLevel] = LogLevel.INFO, console_output: bool = True, enable_colors: bool = True, **kw) -> FBChatLogger:
-    global global_logger
+    global global_logger, _global_logger_claimed
     global_logger = FBChatLogger(level=level, console_output=console_output, enable_colors=enable_colors, **kw)
+    # An explicit global choice must stick: mark it claimed so a Client
+    # constructed later does not silently override it.
+    _global_logger_claimed = True
     return global_logger
+
+
+# ---------------------------------------------------------------------------
+# Per-client logger support
+#
+# `FBChatLogger.__init__` calls `logging.getLogger(name)` -- the stdlib PROCESS
+# global registry -- with a shared default name ("fbchat-muqit"). Two
+# FBChatLogger instances built with the same name therefore wrap the SAME
+# underlying logger, and constructing the second one calls `setLevel()` and
+# `handlers.clear()` on the first one's logger. That is why constructing a
+# second Client silently reconfigured the first Client's logging.
+#
+# The fix is to give each Client a logger with a UNIQUE name. These helpers add
+# that without changing `setup_logger` / `get_logger`, which remain the
+# documented global API used by muqit.py, realtime.py, parser.py and others.
+# ---------------------------------------------------------------------------
+
+_client_logger_seq = 0
+
+
+def create_logger(
+    level: Union[int, str, LogLevel] = LogLevel.INFO,
+    name: Optional[str] = None,
+    console_output: bool = True,
+    enable_colors: bool = True,
+    **kw,
+) -> FBChatLogger:
+    """Create a NEW logger that cannot interfere with any other logger.
+
+    Does **not** touch the process-global logger. When `name` is omitted a unique
+    name is generated, so each caller owns its own stdlib logger.
+    """
+    global _client_logger_seq
+    if name is None:
+        _client_logger_seq += 1
+        name = f"fbchat-muqit.client.{_client_logger_seq}"
+    return FBChatLogger(
+        name=name,
+        level=level,
+        console_output=console_output,
+        enable_colors=enable_colors,
+        **kw,
+    )
+
+
+_global_logger_claimed = False
+
+
+def claim_global_logger(logger: FBChatLogger) -> bool:
+    """Let `logger` become the process-global logger -- but only ONCE.
+
+    Backwards compatibility: modules that resolve their logger through
+    `get_logger()` follow the FIRST Client's configuration, exactly as a
+    single-account user expects today.
+
+    Unlike the previous behaviour, later Clients do **not** replace it: before
+    this, every Client construction rebound the global, so the last Client built
+    silently reconfigured everyone else's logging context.
+
+    Returns True if this call claimed the global.
+    """
+    global global_logger, _global_logger_claimed
+    if _global_logger_claimed:
+        return False
+    global_logger = logger
+    _global_logger_claimed = True
+    return True
+
+
+def disable_logger(logger: FBChatLogger) -> None:
+    """Silence ONE logger instance, leaving every other logger untouched.
+
+    Uses the same level as the global `disable_logging()` so behaviour is
+    identical for the single-client case.
+    """
+    logger.logger.setLevel(logging.CRITICAL + 10)
 
 def set_log_level(level: Union[int, str, LogLevel]):
     log = get_logger()

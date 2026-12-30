@@ -66,13 +66,18 @@
       ~Thread.thread_id
       ~Thread.thread_theme
       ~Thread.thread_type
+      ~Thread.__annotate_func__
       ~Thread.__annotations__
+      ~Thread.__annotations_cache__
       ~Thread.__doc__
+      ~Thread.__firstlineno__
       ~Thread.__module__
       ~Thread.__slots__
+      ~Thread.__static_attributes__
       ~Thread.__struct_config__
       ~Thread.__struct_defaults__
       ~Thread.__struct_encode_fields__
       ~Thread.__struct_fields__
+      ~Thread.is_e2ee
    
    

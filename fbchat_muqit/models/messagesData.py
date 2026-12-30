@@ -17,7 +17,7 @@ class MessageData(Struct, frozen=True, omit_defaults=True):
     thread_id: Value = field(name="threadKey")
     """The thread Id where the message was sent"""
     adminText: str = ""
-    """Only received when in a group any admin related actions are done such as Kicking , adding memebers, promoting to admin, approving Users to group etc. """
+    """Only received when in a group any admin related actions are done such as Kicking , adding memebers, promoting to admin, approving Users to group and Chaning nickname, quick reaction etc. """
     unsendType: str = "unknown"
     """Wether the message can be unsent or not. Client can only unsent if the value is 'can_unsend'"""
 

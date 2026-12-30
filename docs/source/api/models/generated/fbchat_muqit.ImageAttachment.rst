@@ -56,10 +56,14 @@
       ~ImageAttachment.render_as_sticker
       ~ImageAttachment.thumbnail
       ~ImageAttachment.type
+      ~ImageAttachment.__annotate_func__
       ~ImageAttachment.__annotations__
+      ~ImageAttachment.__annotations_cache__
       ~ImageAttachment.__doc__
+      ~ImageAttachment.__firstlineno__
       ~ImageAttachment.__module__
       ~ImageAttachment.__slots__
+      ~ImageAttachment.__static_attributes__
       ~ImageAttachment.__struct_config__
       ~ImageAttachment.__struct_defaults__
       ~ImageAttachment.__struct_encode_fields__

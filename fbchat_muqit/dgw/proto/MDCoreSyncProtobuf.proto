@@ -1,0 +1,62 @@
+// LSResponse — the payload of a DGW ``lightspeed`` Data frame.
+//
+// Reconstructed from the shipped ``MDCoreSyncProtobuf.pb`` bundle
+// (``LSResponse`` / ``Operation`` / ``OnIrisSubscribe`` / ``OnResnapshot`` /
+// ``OnMailboxDelta`` / ``Noop`` / ``HandleSyncFailure`` / ``TransactionParams``).
+// Facebook does not publish this schema; the field numbers and types below are
+// taken from the client bundle's ``internalSpec`` tables.
+syntax = "proto2";
+package MDCoreSyncProtobuf;
+
+message LSResponse {
+	optional bytes controlHeader = 1;
+	repeated Operation operations = 2;
+	optional TransactionParams transactionParams = 3;
+
+	message Operation {
+		oneof operation {
+			OnIrisSubscribe subscribe = 1;
+			OnResnapshot resnapshot = 2;
+			OnMailboxDelta delta = 3;
+			Noop noop = 4;
+			HandleSyncFailure failure = 5;
+		}
+	}
+
+	message OnIrisSubscribe {
+		optional int32 groupId = 1;
+		optional int64 subscribedSeqId = 2;
+		optional int64 latestSeqId = 3;
+	}
+
+	message OnResnapshot {
+		optional int32 groupId = 1;
+		optional string errorMessage = 2;
+		optional int32 errorType = 3;
+		optional bytes snapshotPayload = 4;
+	}
+
+	message OnMailboxDelta {
+		optional int32 groupId = 1;
+		optional string delta = 2;
+	}
+
+	message Noop {}
+
+	message HandleSyncFailure {
+		required int32 groupId = 1;
+		required string errorMessage = 2;
+	}
+
+	message TransactionParams {
+		optional bool useTransactionLogic = 1;
+		optional int32 groupId = 2;
+		optional int64 syncEpochId = 3;
+		optional string previousCursor = 4;
+		optional string nextCursor = 5;
+		optional int32 syncStatus = 6;
+		optional int32 syncChannel = 7;
+		optional int64 userId = 8;
+		optional bool skipMismatchLog = 9;
+	}
+}

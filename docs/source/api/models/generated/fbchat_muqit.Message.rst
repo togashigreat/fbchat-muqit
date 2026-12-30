@@ -63,13 +63,20 @@
       ~Message.thread_type
       ~Message.timestamp
       ~Message.unsent
+      ~Message.__annotate_func__
       ~Message.__annotations__
+      ~Message.__annotations_cache__
       ~Message.__doc__
+      ~Message.__firstlineno__
       ~Message.__module__
       ~Message.__slots__
+      ~Message.__static_attributes__
       ~Message.__struct_config__
       ~Message.__struct_defaults__
       ~Message.__struct_encode_fields__
       ~Message.__struct_fields__
+      ~Message.body
+      ~Message.is_e2ee
+      ~Message.message_id
    
    

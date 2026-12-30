@@ -1,7 +1,6 @@
 import random
 import re
 import json
-from typing import Any, List
 
 import aiofiles
 
@@ -105,67 +104,6 @@ async def load_json_cookies_async(json_path: str) -> CookieJar:
 
     logger.info(f" ✅ Succssfully loaded Cookies into Jar from {json_path} (async)")
     return jar
-
-
-def cookie_list_to_jar(data: List[dict[str, Any]]) -> CookieJar:
-    """Build a :class:`CookieJar` from a list of cookie dicts (fbstate format)."""
-    if not data or not isinstance(data, list):
-        raise FBChatError("Invalid cookie data. Expected a list of cookie objects.")
-
-    key_name = "key" if "key" in data[0] else "name"
-
-    jar = CookieJar()
-    for cookie in data:
-        name = cookie.get(key_name)
-        value = cookie.get("value")
-        path = cookie.get("path", "/")
-        if not name or value is None:
-            continue
-
-        for domain_url in (
-            "https://www.facebook.com",
-            "https://www.messenger.com",
-            "https://rupload-ccu1-2.up.facebook.com",
-        ):
-            domain = ".messenger.com" if "messenger" in domain_url else ".facebook.com"
-            if "rupload" in domain_url:
-                domain = "up.facebook.com"
-            sc = SimpleCookie()
-            sc[name] = value
-            sc[name]["domain"] = domain
-            sc[name]["path"] = path
-            if "expires" in cookie:
-                sc[name]["expires"] = cookie["expires"]
-            jar.update_cookies(sc, URL(domain_url))
-
-    return jar
-
-
-def dump_jar_to_cookie_list(jar: CookieJar) -> List[dict[str, Any]]:
-    """Serialize a :class:`CookieJar` to fbstate-compatible cookie dicts."""
-    out: List[dict[str, Any]] = []
-    seen: set[tuple[str, str, str]] = set()
-    for url in (
-        "https://www.facebook.com",
-        "https://www.messenger.com",
-        "https://rupload-ccu1-2.up.facebook.com",
-    ):
-        filtered = jar.filter_cookies(URL(url))
-        for name, morsel in filtered.items():
-            dom = str(morsel.get("domain", "") or "")
-            key = (name, morsel.value, dom)
-            if key in seen:
-                continue
-            seen.add(key)
-            d: dict[str, Any] = {
-                "name": name,
-                "value": morsel.value,
-                "path": morsel.get("path", "/"),
-            }
-            if morsel.get("expires"):
-                d["expires"] = morsel["expires"]
-            out.append(d)
-    return out
 
 
 def get_user_id(session: ClientSession) -> str:

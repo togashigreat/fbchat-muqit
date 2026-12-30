@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fbchat-muqit"
-version = "1.2.2"
+version = "1.2.3"
 description = "A powerful Facebook Messenger API to interact with Facebook and Messenger."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
@@ -28,18 +28,19 @@ classifiers = [
 dependencies = [
     "aiohttp>=3.11.11",
     "aiomqtt>=2.3.0",
-    "aenum>=3.1.15",
     "yarl>=1.18.3",
     "msgspec>=0.19.0",
     "aiofiles>=25.1.0",
-    "filetype>=1.2.0",
+    "protobuf>=7.35.1",
     "aiohttp-socks>=0.10.2",
+    # Required by aiohttp to decode brotli responses; State sends Accept-Encoding: br.
     "brotli>=1.2.0",
     "puremagic>=1.30",
+    "aiosqlite>=0.19.0",
+    # X25519 public_bytes_raw() requires cryptography >= 40.
+    "cryptography>=40.0.0",
+    "xeddsa>=1.2.0",
 ]
-
-[project.optional-dependencies]
-redis = ["redis>=5.0.0"]
 
 [dependency-groups]
 dev = [
@@ -57,4 +58,5 @@ packages = ["fbchat_muqit"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+python_files = ["test_*.py", "transport_test_*.py"]
 

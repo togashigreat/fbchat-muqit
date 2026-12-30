@@ -6,86 +6,222 @@
 ![PyPI - Version](https://img.shields.io/pypi/v/fbchat-muqit)
 [![License: GPLv3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
-**fbchat-muqit** An Unofficial Asynchronous Facebook Messenger API designed to interact with Facebook and Messenger. As It is an Unofficial API we are not responsible if you get banned by Facebook. We recommend to use a dummy Facebook account. For more details check the [Documentation](http://fbchat-muqit.rtfd.io/).
+**fbchat-muqit** is an unofficial asynchronous Python client for Facebook and
+Messenger. It supports ordinary Messenger threads and end-to-end encrypted
+(E2EE) one-to-one conversations (From version 1.2.3) through the same public `Client`. As an
+unofficial API, use it responsibly and preferably with a test account.
 
 </div>
 
-> [!Note]
-> Bumped from version `1.1.31` to `1.2.0` and version `1.2.0` is a rewrite version meaning the library has been fully rewritten and Major changes has been made. The API is now fully Documented and the usage examples are updated.
+## Documentation
 
-> [!WARNING]
-> Due to `end-to-end` encryption sending messages to other Users is not supported anymore. You can send messages to Group Chat, Room Chat and to pages. [See more](https://about.fb.com/news/2024/03/end-to-end-encryption-on-messenger-explained/)
-> You may still be able to send messages to another User if the that User account is inactive for many years because `end-to-end` encryption is not applied when sending message to those account unless the account is Opened again.
+Full documentation, API reference, guides and examples:
+<https://fbchat-muqit.readthedocs.io/>.
 
-## 🛠️ Installation
+## Installation
 
-You can install fbchat-muqit using pip:
+Python 3.10 or newer is required.
 
 ```bash
 pip install fbchat-muqit
-
 ```
 
-For the latest development version:
+Latest development version:
 
 ```bash
 pip install git+https://github.com/togashigreat/fbchat-muqit.git
-
 ```
 
-## 📙 Documentation
+## Prerequisites
 
-The API is Documented. [Read The Documentation](http://fbchat-muqit.rtfd.io/).
-The older version [1.1.31](https://fbchat-muqit.readthedocs.io/en/v1.1.31/) Documentation is available as well.
+- Python 3.10+
+- A Facebook account (a test/dummy account is recommended)
+- A browser cookie export for that account, saved as JSON (`cookies.json`)
+- For E2EE: a per-account SQLite device store (see below); E2EE dependencies
+  are installed automatically with the package
 
-## 🔧 Prerequisites
+For login, log in to Facebook in a browser and use the
+[C3C cookie extension](https://github.com/c3cbot/c3c-ufc-utility) to export the
+account cookies to `cookies.json`. Keep the cookie file private: anyone with
+it can act as your account.
 
-- Python 3.9+
-- A Facebook account (It's safer to use old unused account)
-- Facebook account cookies 🍪
+## Public API layout
 
-## 📖 Usage Example
+`Client` composes three collaborators instead of inheriting their methods:
 
-To login in Facebook you will need Facebook account cookies. Since login via email and password is no longer supported.
+| Attribute | Purpose |
+| --- | --- |
+| `client.messenger` | Messenger operations — ordinary and encrypted sends, media, reactions, history, settings, thread management |
+| `client.facebook` | Facebook operations — posts, photo uploads, reactions and friend requests |
+| `client.events` | Event registration — decorators, `message_handler` and listener management |
 
-To get your Facebook account cookies. First login in your Facebook account and then add [C3C Chrome extension](https://github.com/c3cbot/c3c-ufc-utility) in your browser. Open a your Facebook account in a browser tab and use this extension to get your account cookies. Copy the cookies and save them in a json file. We will use the cookies to interact with Facebook server. We will call this account `Client` account.
+The client root exposes authentication, lifecycle, `uid`, `name` and presence
+helpers. For example use `client.messenger.send_message(...)`,
+`client.facebook.publish_post(...)` and `@client.events.message_handler`.
 
-A basic example of How to use it.
+## Quick start
+
+### Decorator style
+
+The `message_handler` decorator receives canonical `Message` objects from both
+ordinary and encrypted threads:
 
 ```python
-from fbchat_muqit import Client, Message, EventType
+from fbchat_muqit import Client
 
 client = Client(cookies_file_path="cookies.json")
 
-@client.event
-async def on_message(message: Message):
-    # To avoid spam check if sender_id is client's id or not
-    if message.sender_id != client.uid:
-        # echo the message
-        await client.send_message(message.text, message.thread_id)
+@client.events.message_handler
+async def on_message(message):
+    if message.sender_id != client.uid and message.body is not None:
+        # Sends over the correct transport for this thread automatically.
+        await client.messenger.send_message(message.body, message.thread_id)
 
 client.run()
-
 ```
 
-Save the code in file `test.py` and now run the code.
+`client.events.message_handler` is shorthand for
+`@client.events.event(EventType.INCOMING_MESSAGE)`. You can also register
+specific event types:
 
-```bash
-python3 test.py
+```python
+from fbchat_muqit import Client, EventType
+
+client = Client(cookies_file_path="cookies.json")
+
+@client.events.event(EventType.MESSAGE)
+async def on_message(message):
+    print(message.thread_id, message.sender_id, message.text)
+
+@client.events.event(EventType.MESSAGE_REACTION)
+async def on_reaction(event):
+    print(event.sender_id, event.emoji, event.message_id)
+
+client.run()
 ```
 
-If It logins succesfully then Use another Facebook account to create a messenger group and add both of the accounts to the group. Now, send message to the group and fbchat_muqit Client account will listen to all incoming messages and events. If everything works properly It should reply and react to the message sent by your other account with an emoji.
+A bare `@client.events.event` infers the event type from an `on_<name>`
+function name, for example `on_message` or `on_typing`. Explicit
+`EventType` values are safer when the function name is custom.
 
-### 📄 License
+### Subclass style
+
+Subclass `Client` and override `on_*` hooks. Methods on the client are reached
+through `self.messenger` / `self.facebook`:
+
+```python
+from fbchat_muqit import Client, Message
+
+
+class EchoClient(Client):
+    async def on_message(self, message: Message):
+        if message.sender_id != self.uid and message.body is not None:
+            await self.messenger.send_message(message.body, message.thread_id)
+
+
+EchoClient(cookies_file_path="cookies.json").run()
+```
+
+See the [event guide](https://fbchat-muqit.readthedocs.io/en/latest/guides/handling-events.html)
+for all event types and delivery rules.
+
+### Async usage
+
+In asynchronous code, use `async with` for HTTP-only work (fetching data and
+sending messages), or call `listen()` to receive events:
+
+```python
+import asyncio
+from fbchat_muqit import Client
+
+
+async def main():
+    async with Client(cookies_file_path="cookies.json") as client:
+        messages = await client.messenger.fetch_thread_messages(
+            thread_id="123456789", message_limit=10
+        )
+        for message in messages or []:
+            print(message.sender_id, message.text)
+
+
+asyncio.run(main())
+```
+
+`async with Client(...)` authenticates over HTTP only. To receive live events
+in async code, call `await client.listen()`, or call `await client.connect()`
+and later `await client.stop_listening()` / `await client.close()`.
+
+## Encrypted (E2EE) messaging
+
+`client.messenger.send_message` classifies a thread on the server before
+sending: encrypted threads go through the E2EE session, ordinary threads use
+ordinary MQTT/GraphQL. If a thread cannot be classified the call raises rather
+than guessing a transport. Replies, media, reactions, unsend, edit (E2EE-only),
+typing and read receipts use the same methods and canonical `Message` model.
+
+E2EE devices are stored in one SQLite key-store file per account/device. The
+default path is:
+
+```text
+$XDG_DATA_HOME/fbchat-muqit/e2ee/<uid>.sqlite
+# or, when XDG_DATA_HOME is unset:
+~/.local/share/fbchat-muqit/e2ee/<uid>.sqlite
+```
+
+With the default `e2ee=None`, the client starts the encrypted session
+automatically when that file already exists and **never registers a new
+device**. To opt in on first run (the store is empty or missing), pass
+`e2ee=True`; later runs reuse the same store. To choose a store path
+explicitly:
+
+```python
+from pathlib import Path
+from fbchat_muqit import Client, E2EESessionConfig
+
+client = Client(
+    cookies_file_path="cookies.json",
+    e2ee_config=E2EESessionConfig(
+        store_path=Path("~/.local/share/fbchat-muqit/e2ee/1234567890.sqlite").expanduser(),
+        allow_registration=False,  # set True only for first-run enrollment
+    ),
+)
+```
+
+Important database notes:
+
+- Use exactly one SQLite database per account/device and reuse it across runs.
+- The database contains private keys and Signal session state. Treat it like a
+  password; file permissions are enforced as `0600` (directory `0700`) and the
+  database is not encrypted at rest.
+- Do not share a store between accounts or run two live clients on the same
+  store/device at once.
+- Do not copy a store just to create another device. Copying preserves the
+  same Signal identity; back up consistently (including WAL sidecars) only
+  while the client is stopped.
+- All encrypted threads for an account share that account's store; there is no
+  per-thread SQLite file.
+- `e2ee=False` disables encrypted messaging and makes encrypted threads fail
+  instead of falling back to plaintext.
+
+See the full [E2EE device store guide](https://fbchat-muqit.readthedocs.io/en/latest/guides/e2ee-device-store.html)
+for the schema, lifecycle and operational guidance.
+
+Current limitations: encrypted group messaging and decrypted E2EE history are
+not implemented. History requests return server-visible messages; encrypted
+nickname/theme/quick-reaction *readback* raises
+`E2EEThreadSettingsUnavailable` while changes arrive as live events or
+admin-history entries.
+
+## License
 
 This project is distributed under a dual-license model:
 
-- **BSD-3-Clause License**: Parts of the code are reused and adapted from the original [fbchat](https://github.com/fbchat-dev/fbchat) library, licensed under the BSD-3-Clause License.
-  See [LICENSE-BSD](./LICENSE-BSD.md) for details.
+- **BSD-3-Clause License**: parts of the code are reused and adapted from the
+  original [fbchat](https://github.com/fbchat-dev/fbchat) library. See
+  [LICENSE-BSD](./LICENSE-BSD.md).
+- **GPL v3 License**: new contributions and modifications by Muhammad
+  MuQiT/togashigreat are licensed under GPL v3.0. See [LICENSE](./LICENSE.md).
 
-- **GPL v3 License**: New contributions and modifications by Muhammad MuQiT/togashigreat are licensed under the GPL v3.0 License.
-  See [LICENSE](./LICENSE.md) for details.
+## Contact
 
-### ✉️Contact Me
-
-- [Facebook](https://facebook.com/muqit.dev)
+- Facebook: <https://facebook.com/muqit.dev>

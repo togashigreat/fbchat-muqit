@@ -13,6 +13,7 @@
 
    .. autosummary::
    
+      ~User.__annotate_func__
       ~User.__copy__
       ~User.__delattr__
       ~User.__dir__
@@ -57,10 +58,12 @@
       ~User.name
       ~User.url
       ~User.username
-      ~User.__annotations__
+      ~User.__annotations_cache__
       ~User.__doc__
+      ~User.__firstlineno__
       ~User.__module__
       ~User.__slots__
+      ~User.__static_attributes__
       ~User.__struct_config__
       ~User.__struct_defaults__
       ~User.__struct_encode_fields__

@@ -10,6 +10,7 @@ from __future__ import annotations
 import aiofiles
 import aiohttp
 import asyncio
+import os
 import time
 
 from contextlib import asynccontextmanager
@@ -24,8 +25,6 @@ from puremagic import from_string
 from .graphql import GraphQLProcessor
 from .utils.stateHelper import (
     load_json_cookies_async,
-    cookie_list_to_jar,
-    dump_jar_to_cookie_list,
     get_user_id,
     extract_tokens_from_html,
     client_id_factory,
@@ -100,7 +99,7 @@ class State:
 
     # Logging
     _logger: FBChatLogger = field(default_factory=get_logger)
-    _graphql: GraphQLProcessor = GraphQLProcessor()
+    _graphql: GraphQLProcessor = field(default_factory=GraphQLProcessor)
 
     # extra session
     _download_session: ClientSession = field(default_factory=generate_download_session)
@@ -148,9 +147,17 @@ class State:
     }
 
     def __post_init__(self):
-        """Initialize the State instance."""
-        # do I need to change them here or it will be automatically changed
-        # i'm not sure since we aee doing `**BASE_HEADERS`
+        """Initialize the State instance.
+
+        ``BASE_HEADERS`` / ``ALLHEADERS`` are class-level *templates*. Each
+        instance takes its own shallow copy, so constructing one State can no
+        longer overwrite another State's User-Agent. Shallow copies are
+        sufficient: every value in both structures is a plain string, so there is
+        no deeper mutable nesting to duplicate. The class attributes are never
+        mutated after this point.
+        """
+        self.BASE_HEADERS = dict(type(self).BASE_HEADERS)
+        self.ALLHEADERS = {name: dict(headers) for name, headers in type(self).ALLHEADERS.items()}
         self.BASE_HEADERS["User-Agent"] = self._userAgent
         self.ALLHEADERS["get"]["User-Agent"] = self._userAgent
         self.ALLHEADERS["post"]["User-Agent"] = self._userAgent
@@ -270,31 +277,6 @@ class State:
 
     @classmethod
     @handle_exceptions(AuthenticationError)
-    async def from_cookie_list(
-        cls,
-        cookies: List[Dict[str, Any]],
-        user_agent: Optional[str] = None,
-        proxy: Optional[str] = None,
-    ) -> "State":
-        """
-        Restore :class:`State` from serialized cookie list (fbstate format).
-        Use with :meth:`dump_session_snapshot` for persistence without a cookie file.
-        """
-        jar = cookie_list_to_jar(cookies)
-        session: ClientSession = get_session(jar, proxy)
-        return await cls.login(session, jar, user_agent)
-
-    def dump_session_snapshot(self) -> Dict[str, Any]:
-        """Export cookies for JSON/Redis storage; restore via :meth:`from_cookie_list`."""
-        if self._session is None or self._session.cookie_jar is None:
-            raise FBChatError("No active session to serialize")
-        return {
-            "version": 1,
-            "cookies": dump_jar_to_cookie_list(self._session.cookie_jar),
-        }
-
-    @classmethod
-    @handle_exceptions(AuthenticationError)
     async def login(
         cls,
         session: ClientSession,
@@ -325,7 +307,10 @@ class State:
 
             logger.debug(f"Making initial request to: {url}")
 
-            headers = cls.ALLHEADERS["get"]
+            # Copy the class template rather than aliasing it. This used to write
+            # Host/Origin/Referer straight into the shared State.ALLHEADERS["get"],
+            # leaking one login's values into every other State.
+            headers = dict(cls.ALLHEADERS["get"])
             headers["User-Agent"] = user_agent or headers["User-Agent"]
             headers["Host"] = host
             headers["Origin"] = url.removesuffix("/")
@@ -931,10 +916,11 @@ class State:
         """
         files = []
         for file_path in file_paths:
-            async with aiofiles.open(file_path, "rb") as f:
+            expanded = os.path.expanduser(str(file_path))
+            async with aiofiles.open(expanded, "rb") as f:
                 file_obj = await f.read()
             content_type = from_string(file_obj, True)
-            filename = basename(file_path)
+            filename = basename(expanded)
 
             files.append((filename, file_obj, content_type))
 

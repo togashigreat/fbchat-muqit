@@ -10,7 +10,7 @@ from msgspec import Struct, field
 from ..messagesData import MessageData
 from .custom_type import MentionType, Value
 from .attachments_deltas import PayloadAttachments 
-from ..message import MessageReaction, MessageRemove, MessageUnsend
+from .wire_events import MessageReactionDelta, MessageRemoveDelta, MessageUnsendDelta
 from ..notifications import PageNotification
 from ..thread_actions import ChangeViwerStatus, ApprovedUser, MuteThread
 
@@ -99,9 +99,9 @@ class PayloadMoveToArchive(Struct, frozen=True, eq=False):
 class DeltaMessageReply(Struct, frozen=True):
     messageReply: Optional[PayloadDeltaReply] = field(name="deltaMessageReply", default=None)
     replyType: Optional[int] = None
-    messageReaction: Optional[MessageReaction] = field(name="deltaMessageReaction", default=None)
-    messageUnsend: Optional[MessageUnsend] = field(name="deltaRecallMessageData", default=None)
-    messageRemove: Optional[MessageRemove] =  field(name="deltaRemoveMessage", default=None)
+    messageReaction: Optional[MessageReactionDelta] = field(name="deltaMessageReaction", default=None)
+    messageUnsend: Optional[MessageUnsendDelta] = field(name="deltaRecallMessageData", default=None)
+    messageRemove: Optional[MessageRemoveDelta] = field(name="deltaRemoveMessage", default=None)
 
     UpdateThreadTheme: Optional[PayloadThreadTheme] = field(name="deltaUpdateThreadTheme", default=None)
     UpdateThreadEmoji: Optional[PayloadThreadEmoji] = field(name="deltaUpdateThreadEmoji", default=None)

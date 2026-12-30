@@ -18,7 +18,6 @@ extensions = [
     'sphinx.ext.autodoc',
     'sphinx.ext.autosummary',
     'sphinx.ext.napoleon',
-    'sphinx.ext.autodoc.typehints',
     'sphinx.ext.intersphinx',
     # "sphinx.ext.extlinks",
 ]
@@ -35,7 +34,6 @@ autodoc_default_options = {
     'member-order': 'groupwise',
     'undoc-members': False,
     'show-inheritance': True,
-    'inherited-members': True,
     'private-members': False,
     'special-members': False,
 }
@@ -66,12 +64,11 @@ def setup(app):
     app.connect('autodoc-skip-member', skip_submodules)
 
 templates_path = ['_templates']
-exclude_patterns = []  # This only affects .rst files, not Python modules
+exclude_patterns = ['api/models/generated']  # autosummary duplicates of the model pages
 
 # -- Options for HTML output -------------------------------------------------
 
 html_theme = 'furo'
-html_static_path = ['_static']
 html_show_sphinx = False
 html_show_sourcelink = False
 

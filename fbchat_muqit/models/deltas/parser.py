@@ -45,15 +45,22 @@ from .attachments_deltas import (
     StickerAttachment,
     Mercury,
 )
-from ..timestamps import MarkRead, MarkUnread, ReadReceipt, DeliveryReceipt
+from ..timestamps import MarkRead, MarkUnread, ReadReceipt, DeliveryReceipt, utc_from_epoch
 from .delta_wrapper import (
     DeltaWrapper,
     Presence,
     ClientPayload,
     NewMessageDelta,
     ClientPayloadDelta,
-    Typing,
     FirstFetch,
+)
+from .wire_events import (
+    DeliveryReceiptDelta,
+    MessageReactionDelta,
+    MessageRemoveDelta,
+    MessageUnsendDelta,
+    ReadReceiptDelta,
+    TypingDelta,
 )
 from .group_deltas import (
     AdminTextMessage,
@@ -84,11 +91,13 @@ from ..message import (
     Mention,
     Message,
     MessageType,
+    QuotedMessage,
     ThreadFolder,
     ThreadType,
-    MessageReaction,
-    Reaction,
 )
+from ..events import MessageReaction, MessageRemove, MessageUnsend
+from ..enums import Reaction, TypingState
+from ..typing import Typing
 from ..notifications import (
     FacebookNotifications,
     friendRequestList,
@@ -160,7 +169,7 @@ class MessageParser:
         self.mercury_decoder = Decoder(
             type=Mercury, dec_hook=self.extract_value, strict=False
         )
-        self.typing_decoder = Decoder(type=Typing, strict=False)
+        self.typing_decoder = Decoder(type=TypingDelta, strict=False)
         self.presence_decoder = Decoder(type=Presence, strict=False)
         self.mention_decoder = Decoder(type=List[Mention], strict=False)
         self.fbnoti_decoder = Decoder(type=FacebookNotifications, strict=False)
@@ -405,7 +414,13 @@ class MessageParser:
         if (
             topic == "/thread_typing" and b'"type":"typ"' in payload
         ) or topic == "/orca_typing_notifications":
-            eventdata = self.typing_decoder.decode(payload)
+            wire = self.typing_decoder.decode(payload)
+            eventdata = Typing(
+                thread_id=wire.thread_id or str(wire.sender_id),
+                sender_id=str(wire.sender_id),
+                state=TypingState.STARTED if wire.state else TypingState.STOPPED,
+                is_e2ee=False,
+            )
             return ParsedEvent(EventType.TYPING, (eventdata,))
 
         elif topic == "/orca_presence" and b'"list_type"' in payload:
@@ -466,84 +481,261 @@ class MessageParser:
         )
         thread_type = ThreadType.GROUP if participants_count >= 3 else ThreadType.USER
 
+        quoted = None
+        if replied_to_message is not None:
+            quoted = QuotedMessage(
+                message_id=replied_to_message.id,
+                sender_id=replied_to_message.sender_id,
+                thread_id=replied_to_message.thread_id,
+                message_type=replied_to_message.message_type,
+                text=replied_to_message.text,
+                message=replied_to_message,
+            )
         return Message(
             id=data.messageMetadata.id,
             text=data.body or "",
             sender_id=str(data.messageMetadata.sender_id),
             message_type=message_type,
-            reaction=[],
-            mentions=data.mentions,
-            thread_id=data.messageMetadata.thread_id,
+            reaction=(),
+            mentions=tuple(data.mentions) if data.mentions else (),
+            thread_id=str(data.messageMetadata.thread_id),
             thread_type=thread_type,
             thread_folder=thread_folder,
-            thread_participants=data.participants,
-            attachments=attachments,
-            timestamp=int(data.messageMetadata.timestamp),
+            thread_participants=tuple(data.participants) if data.participants else None,
+            attachments=tuple(a for a in (attachments or ()) if a is not None),
+            timestamp=utc_from_epoch(data.messageMetadata.timestamp),
             can_unsend=(
                 True if data.messageMetadata.unsendType == "Can_Unsend" else False
             ),
             unsent=False,
-            replied_to_message=replied_to_message,
+            replied_to=quoted,
         )
 
     def extract_thread_id(self, typ, obj) -> str:
         return Value(obj["thread_fbid"]) or Value(obj["other_user_id"])
 
-    def parse_thread_message(self, payload: dict[str, Any]) -> List[Message]:
-        """Parse meessages from fetched graphql Thread Messages"""
+    def parse_thread_message(
+        self,
+        payload: dict[str, Any],
+        own_user_id: Optional[str] = None,
+    ) -> List[Message]:
+        """Parse meessages from fetched graphql Thread Messages.
+
+        Admin-message text uses the names that are already in this response
+        (thread nicknames and participant names); no extra request is made.
+        Ids without a name here render as ``User <id>`` — callers that need
+        names can resolve them separately.
+        """
         thread_message = self.thread_message_decoder.decode(json.encode(payload))[0]
         thread_id = str(thread_message.message_thread.thread_key)
         thread_type = getThreadType[thread_message.message_thread.thread_type]
         nodes: List[Dict[str, Any]] = thread_message.message_thread.messages.nodes
+        name_map = self._payload_display_names(payload)
 
-        messages = [
-            self.parse_message_from_graphql(m, thread_id, thread_type) for m in nodes
-        ]
+        messages: List[Message] = []
+        for node in nodes:
+            # Admin / system nodes carry no ``message`` object, so they are
+            # handled before the user-message path.  They become ADMIN_TEXT
+            # when the payload can be described and are skipped otherwise; one
+            # such node must never fail the whole history.
+            if node.get("__typename") == "GenericAdminTextMessage":
+                admin = self.parse_admin_node_from_graphql(
+                    node, thread_id, thread_type, name_map, own_user_id
+                )
+                if admin is not None:
+                    messages.append(admin)
+                else:
+                    self.logger.debug(
+                        "Skipped an admin node without renderable text: %s",
+                        (node.get("extensible_message_admin_text") or {}).get("__typename"),
+                    )
+                continue
+            try:
+                messages.append(
+                    self.parse_message_from_graphql(node, thread_id, thread_type)
+                )
+            except (ParsingError, FBChatError):
+                # A user node the model cannot represent (e.g. a null
+                # ``message``); skip it rather than losing the whole page.
+                self.logger.debug(
+                    "Skipped an unparsable %s node", node.get("__typename")
+                )
         return messages
+
+    @staticmethod
+    def _payload_display_names(payload: Dict[str, Any]) -> Dict[str, str]:
+        """Display names available in the thread-message response itself.
+
+        Thread nicknames win over profile names, matching what the app shows.
+        """
+        names: Dict[str, str] = {}
+        try:
+            thread = payload[0]["message_thread"]
+        except (KeyError, IndexError, TypeError):
+            return names
+        participants = (thread.get("all_participants") or {}).get("edges") or []
+        for edge in participants:
+            actor = ((edge or {}).get("node") or {}).get("messaging_actor") or {}
+            actor_id = actor.get("id")
+            name = actor.get("name")
+            if actor_id and name:
+                names[str(actor_id)] = name
+        customization = thread.get("customization_info") or {}
+        for entry in customization.get("participant_customizations") or []:
+            participant = entry.get("participant_id")
+            nickname = entry.get("nickname")
+            if participant and nickname:
+                names[str(participant)] = nickname
+        return names
+
+    def parse_admin_node_from_graphql(
+        self,
+        node: Dict[str, Any],
+        thread_id: str,
+        thread_type=ThreadType.UNKNOWN,
+        names: Optional[Dict[str, str]] = None,
+        own_user_id: Optional[str] = None,
+    ) -> Optional[Message]:
+        """Render a ``GenericAdminTextMessage`` node as an ``ADMIN_TEXT`` message.
+
+        Returns ``None`` for a node with nothing to show, so the caller can skip
+        it rather than fail the whole fetch.
+        """
+        if node.get("__typename") != "GenericAdminTextMessage":
+            return None
+        actor_id = (node.get("message_sender") or {}).get("id")
+        text = self._admin_node_text(
+            node.get("extensible_message_admin_text") or {},
+            names,
+            actor_id,
+            own_user_id,
+        )
+        if not text:
+            return None
+        return Message(
+            id=node.get("message_id") or "",
+            text=text,
+            sender_id=str((node.get("message_sender") or {}).get("id") or ""),
+            thread_id=thread_id,
+            thread_type=thread_type,
+            reaction=(),
+            message_type=MessageType.ADMIN_TEXT,
+            mentions=(),
+            thread_folder=ThreadFolder.INBOX,
+            thread_participants=None,
+            attachments=(),
+            timestamp=utc_from_epoch(node.get("timestamp_precise")),
+            can_unsend=False,
+            unsent=False,
+        )
+
+    @staticmethod
+    def _display_name(user_id: Any, names: Optional[Dict[str, str]]) -> str:
+        """A person's display name, or ``User <id>`` when it is not known."""
+        if user_id is None:
+            return "Someone"
+        key = str(user_id)
+        if names and key in names:
+            return names[key]
+        return f"User {key}"
+
+    @classmethod
+    def _admin_node_text(
+        cls,
+        admin: Dict[str, Any],
+        names: Optional[Dict[str, str]] = None,
+        actor_id: Any = None,
+        own_user_id: Optional[str] = None,
+    ) -> Optional[str]:
+        """Best-effort sentence for an ``extensible_message_admin_text``."""
+        typename = admin.get("__typename") or ""
+        if actor_id is not None and own_user_id and str(actor_id) == str(own_user_id):
+            actor = "You"
+        elif actor_id is not None:
+            actor = cls._display_name(actor_id, names)
+        else:
+            actor = None
+        if typename == "ConfirmFriendRequestExtensibleMessageAdminText":
+            return "You are now connected on Messenger"
+        if typename == "ThreadNicknameExtensibleMessageAdminText":
+            nickname = admin.get("nickname")
+            participant = admin.get("participant_id")
+            if not participant:
+                return f"Nickname changed to {nickname}" if nickname else "Nickname removed"
+            who = cls._display_name(participant, names)
+            possessive = "your" if own_user_id and str(participant) == str(own_user_id) else f"{who}'s"
+            if actor:
+                verb = "set" if nickname else "removed"
+                if nickname:
+                    return f"{actor} {verb} {possessive} nickname to {nickname}"
+                return f"{actor} {verb} {possessive} nickname"
+            return f"{possessive.capitalize()} nickname changed to {nickname}" if nickname else f"{possessive.capitalize()} nickname removed"
+        if typename in ("ThreadThemeExtensibleMessageAdminText", "ThemeColorExtensibleMessageAdminText"):
+            theme = admin.get("theme_name_with_subtitle") or admin.get("theme_name")
+            if theme:
+                return f"Thread theme changed to {theme}"
+            color = admin.get("theme_color")
+            return f"Thread theme colour changed to {color}" if color else "Thread theme changed"
+        if typename == "LinkCTAExtensibleMessageAdminText":
+            primary = admin.get("primary_text")
+            return primary or None
+        if typename == "ChangeThreadImageExtensibleMessageAdminText":
+            return "Thread image changed"
+        if typename == "AddParticipantsExtensibleMessageAdminText":
+            return "Participants added"
+        if typename == "RemoveParticipantsExtensibleMessageAdminText":
+            return "Participants removed"
+        if typename == "ChangeThreadNameExtensibleMessageAdminText":
+            name = admin.get("thread_name") or admin.get("name")
+            return f"Thread name changed to {name}" if name else "Thread name changed"
+        if typename == "ThreadEphemeralModeExtensibleMessageAdminText":
+            return "Disappearing messages setting changed"
+        if typename == "PinMessageExtensibleMessageAdminText":
+            return "Message pinned"
+        if typename == "UnpinMessageExtensibleMessageAdminText":
+            return "Message unpinned"
+        return None
 
     def parse_message_from_graphql(
         self, m: dict[str, Any], thread_id: str, thread_type=ThreadType.UNKNOWN
     ) -> Message:
         """Parse a single fetched grapql message"""
         try:
+            parsed_attachments = ()
+            if self.has_attachment(m):
+                attachment = self.parse_attachment(
+                    self.thread_message_atchmnt.decode(json.encode(m))
+                )
+                parsed_attachments = (attachment,) if attachment is not None else ()
             return Message(
                 id=m["message_id"],
                 text=m["message"]["text"],
-                sender_id=m["message_sender"]["id"],
-                thread_id=thread_id,
+                sender_id=str(m["message_sender"]["id"]),
+                thread_id=str(thread_id),
                 thread_type=thread_type,
                 message_type=self.get_from_attachment(m),
-                timestamp=m["timestamp_precise"],
+                timestamp=utc_from_epoch(m["timestamp_precise"]),
                 can_unsend=(
                     True
                     if m.get("message_unsendability_status") == "can_unsend"
                     else False
                 ),
                 unsent=True if m["unsent_timestamp_precise"] == "0" else False,
-                reaction=[
+                reaction=tuple(
                     MessageReaction(
-                        id="",
-                        reaction=r["reaction"],
-                        reactor=r["user"]["id"],
-                        thread_id=Value(thread_id),
-                        reaction_type=Reaction.ADDED,
-                        reacted_message_sender=m["message_sender"]["id"],
-                        timestamp=None,
+                        thread_id=str(thread_id),
+                        sender_id=str(r["user"]["id"]),
+                        message_id=str(m["message_id"]),
+                        emoji=r["reaction"] or "",
+                        removed=False,
+                        target_sender_id=str(m["message_sender"]["id"]),
                     )
                     for r in m["message_reactions"]
-                ],
-                mentions=self.parse_mention(m["message"]["ranges"]),
+                ),
+                mentions=tuple(self.parse_mention(m["message"]["ranges"]) or ()),
                 thread_folder=ThreadFolder.INBOX,
                 thread_participants=None,
-                attachments=(
-                    [
-                        self.parse_attachment(
-                            self.thread_message_atchmnt.decode(json.encode(m))
-                        )
-                    ]
-                    if self.has_attachment(m)
-                    else None
-                ),
+                attachments=parsed_attachments,
             )
         except KeyError as e:
             raise ParsingError(
@@ -623,19 +815,39 @@ class MessageParser:
                     return ParsedEvent(etype, (main_message,))
 
                 if data.deltas[0].messageReaction:
-                    return ParsedEvent(
-                        EventType.MESSAGE_REACTION, (data.deltas[0].messageReaction,)
+                    wire = data.deltas[0].messageReaction
+                    removed = wire.reaction_type is Reaction.REMOVED
+                    event = MessageReaction(
+                        thread_id=str(wire.thread_id),
+                        sender_id=str(wire.reactor),
+                        message_id=str(wire.id),
+                        emoji="" if removed else (wire.reaction or ""),
+                        removed=removed,
+                        timestamp=utc_from_epoch(wire.timestamp),
+                        target_sender_id=str(wire.reacted_message_sender),
+                        is_e2ee=False,
                     )
+                    return ParsedEvent(EventType.MESSAGE_REACTION, (event,))
 
                 elif data.deltas[0].messageUnsend:
-                    return ParsedEvent(
-                        EventType.MESSAGE_UNSENT, (data.deltas[0].messageUnsend,)
+                    wire = data.deltas[0].messageUnsend
+                    event = MessageUnsend(
+                        thread_id=str(wire.thread_id),
+                        sender_id=str(wire.sender_id),
+                        message_id=str(wire.id),
+                        timestamp=utc_from_epoch(wire.timestamp),
+                        is_e2ee=False,
                     )
+                    return ParsedEvent(EventType.MESSAGE_UNSENT, (event,))
 
                 elif data.deltas[0].messageRemove:
-                    return ParsedEvent(
-                        EventType.MESSAGE_REMOVE, (data.deltas[0].messageRemove,)
+                    wire = data.deltas[0].messageRemove
+                    event = MessageRemove(
+                        thread_id=str(wire.thread_id),
+                        ids=tuple(wire.ids),
+                        is_e2ee=False,
                     )
+                    return ParsedEvent(EventType.MESSAGE_REMOVE, (event,))
 
                 elif data.deltas[0].muteThread:
                     return ParsedEvent(
@@ -662,11 +874,30 @@ class MessageParser:
             elif isinstance(deltas, ThreadName):
                 return ParsedEvent(EventType.THREAD_NAME_CHANGE, (deltas,))
 
-            elif isinstance(deltas, ReadReceipt):
-                return ParsedEvent(EventType.MESSAGE_SEEN, (deltas,))
+            elif isinstance(deltas, ReadReceiptDelta):
+                try:
+                    folder = ThreadFolder(str(deltas.folder))
+                except (ValueError, TypeError):
+                    folder = None
+                event = ReadReceipt(
+                    thread_id=str(deltas.thread_id),
+                    sender_id=str(deltas.user_id),
+                    timestamp=utc_from_epoch(deltas.timestamp),
+                    watermark_timestamp=utc_from_epoch(deltas.watermark_timestamp),
+                    folder=folder,
+                    is_e2ee=False,
+                )
+                return ParsedEvent(EventType.MESSAGE_SEEN, (event,))
 
-            elif isinstance(deltas, DeliveryReceipt):
-                return ParsedEvent(EventType.MESSAGE_DELIVERED, (deltas,))
+            elif isinstance(deltas, DeliveryReceiptDelta):
+                event = DeliveryReceipt(
+                    thread_id=str(deltas.thread_id),
+                    sender_id=str(deltas.user_id),
+                    message_ids=tuple(deltas.message_ids),
+                    timestamp=utc_from_epoch(deltas.timestamp),
+                    is_e2ee=False,
+                )
+                return ParsedEvent(EventType.MESSAGE_DELIVERED, (event,))
 
             elif isinstance(deltas, MarkRead):
                 return ParsedEvent(EventType.MARK_READ, (deltas,))

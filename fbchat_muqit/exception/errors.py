@@ -69,6 +69,32 @@ class MessageError(FBChatError): emoji = "💬"
 class MessageSendError(MessageError): emoji = "📤"
 class AttachmentError(MessageError): emoji = "📎"
 
+
+class MessageNotSentError(MessageSendError):
+    """The message was not handed to any transport, so it was not sent.
+
+    This is a definite negative: nothing left the process (for example the
+    target could not be classified, encryption had no recipient devices, or
+    the request was rejected before submission).
+    """
+
+    emoji = "🚫"
+
+
+class MessageDeliveryUnknownError(MessageSendError):
+    """The message was submitted, but no positive server acknowledgement came back.
+
+    The message may still be delivered.  ``message_id`` is the id the
+    client used when one is known, so a caller can reconcile it later.  The
+    client never replays an ambiguous write automatically.
+    """
+
+    emoji = "❓"
+
+    def __init__(self, message: str, *, message_id: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.message_id = message_id
+
 class ThreadError(FBChatError): emoji = "🧵"
 class UserNotFoundError(FBChatError): emoji = "👤"
 
@@ -77,6 +103,30 @@ class RealtimeError(ConnectionError): emoji = "⚡"
 
 class ValidationError(FBChatError): emoji = "🧾"
 class ConfigurationError(FBChatError): emoji = "⚙️"
+
+class E2EEThreadSettingsUnavailable(ThreadError):
+    """An E2EE thread's nickname/theme/quick-reaction state is not retrievable.
+
+    Encrypted threads keep those values in a live metadata mailbox that has no
+    history, and GraphQL reports none of them, so there is no request this
+    client can make to read the current state.  Nothing is cached, because an
+    accumulated value would look authoritative while being incomplete.
+
+    Changes are still delivered live while the mailbox is subscribed
+    (``THREAD_NICKNAME_CHANGE`` / ``THREAD_THEME_CHANGE`` /
+    ``THREAD_EMOJI_CHANGE``), and past changes appear in
+    ``fetch_thread_messages`` as ``MessageType.ADMIN_TEXT`` entries.
+    """
+
+    emoji = "🔒"
+
+    def __init__(self, thread_id: str) -> None:
+        super().__init__(
+            f"Thread {thread_id} is an E2EE thread: its nickname/theme/"
+            "quick-reaction state cannot be fetched. Changes arrive as events "
+            "while the client is running and appear in fetch_thread_messages."
+        )
+        self.thread_id = thread_id
 
 
 # ─────────── Helper Decorator ───────────

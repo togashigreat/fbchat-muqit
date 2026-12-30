@@ -9,11 +9,11 @@ __all__ = ["Thread", "ThreadType", "ThreadFolder"]
 
 class ThreadType(Enum):
     """Messenger Chat Thread Type"""
+    UNKNOWN = 0
     USER = 1
     GROUP = 2
     PAGE = 3
-    COMMUNITY = 2
-    UNKNOWN = 3
+    COMMUNITY = 4
 
 
 class ThreadFolder(Enum):
@@ -31,7 +31,7 @@ class Thread(Struct, frozen=True, eq=False):
     name: str
     """The name of the `Thread`"""
     thread_id: str
-    """The `Thread`s Id"""
+    """The ``Thread`` id"""
     message_count: int
     """Total messages sent to the `Thread`"""
     image: Optional[str]
@@ -67,9 +67,30 @@ class Thread(Struct, frozen=True, eq=False):
     pinned_messages: Optional[List] = None
     """Pinned messages Id in the Thread"""
 
+    @property
+    def is_e2ee(self) -> bool:
+        """True when the thread has been upgraded to an encrypted conversation.
+
+        Messenger keeps those threads in the ``E2EE_CUTOVER`` folder.  Their
+        thread settings (nickname, theme, quick reaction) live in the E2EE
+        metadata mailbox and cannot be changed over the legacy MQTT path.
+        """
+        return self.folder is ThreadFolder.E2EE
+
 
 def parse_thread_info(data: List[Dict])->Tuple[Thread, ...]:
-    return tuple(get_and_parse(t) for t in data if t)
+    threads = []
+    for item in data:
+        if not item:
+            continue
+        if "message_thread" in item:
+            item = item["message_thread"]
+            # GraphQL returns ``message_thread: null`` for valid E2EE hybrid
+            # threads that are not exposed through the GraphQL thread node.
+            if not item:
+                continue
+        threads.append(get_and_parse(item))
+    return tuple(threads)
 
 def get_and_parse(t)-> Thread:
     if "message_thread" in t:

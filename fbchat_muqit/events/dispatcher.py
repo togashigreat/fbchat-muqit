@@ -2,11 +2,12 @@ import asyncio
 import inspect
 from typing import Awaitable, Callable, Dict, List, Optional
 from enum import Enum
-from ..models.deltas.delta_wrapper import Typing
+from ..models.typing import Typing
 
 from ..exception.errors import FBChatError
 from ..logging.logger import FBChatLogger, get_logger
-from ..models.message import Message, MessageReaction, MessageUnsend, MessageRemove
+from ..models.message import Message
+from ..models.events import EditEvent, MessageReaction, MessageUnsend, MessageRemove
 from ..models.messagesData import MessageData
 from ..models.deltas.group_deltas import (
     AdminAdded,
@@ -53,8 +54,13 @@ class EventType(Enum):
     RECONNECT = "reconnect"
 
     MESSAGE = "message"
+    """An incoming message; the listener receives a canonical ``Message``."""
+    INCOMING_MESSAGE = "incoming_message"
+    """A message shortcut event; the listener receives a canonical ``Message``."""
+    CONTACT_PRESENCE = "contact_presence"
     MESSAGE_UNSENT = "message_unsent"
     MESSAGE_REACTION = "message_reaction"
+    MESSAGE_EDITED = "message_edited"
     MESSAGE_REMOVE = "message_remove"
     MESSAGE_SEEN = "message_seen"
     MESSAGE_DELIVERED = "message_delivered"
@@ -84,6 +90,12 @@ class EventType(Enum):
     PARTICIPANT_JOINED = "participant_joined"
     PARTICIPANT_LEFT = "participant_left"
 
+    # E2EE-specific outcomes with no ordinary equivalent.  Message content and
+    # actions/receipts/typing share the canonical event types above and are
+    # distinguished by their model's ``is_e2ee`` flag.
+    E2EE_EVENT = "e2ee_event"
+    """An E2EE-specific event with no ordinary equivalent (decrypt failure)."""
+
     PAGE_NOTIFICATION = "page_notification"
     POKE_NOTIFICATION = "poke_nofification"
     FRIEND_REQUEST_CHANGE = "friend_request_change"
@@ -97,10 +109,10 @@ EventCallback = Callable[..., Awaitable[None]]
 
 
 class EventDispatcher:
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self._name = ""
-        self.logger: FBChatLogger = get_logger()
+    def __init__(self, logger: FBChatLogger | None = None, *, owner=None, name: str = "") -> None:
+        self._name = name
+        self._owner = owner
+        self.logger: FBChatLogger = logger if logger is not None else get_logger()
         self._max_concurrent_handlers = 25
         self._semaphore = asyncio.Semaphore(self._max_concurrent_handlers)
         self._event_listeners: Dict[EventType, List[EventCallback]] = {}
@@ -108,10 +120,14 @@ class EventDispatcher:
     def event(self, event_type: Optional[EventType] = None):
         """Register an event handler.
 
-        Supports ``@client.event`` and ``@client.event(EventType.X)``.
+        Supports both ``@client.events.event(EventType.MESSAGE)`` and the bare
+        ``@client.events.event`` form. With no explicit type, the event is
+        inferred from an ``on_<name>`` function name (for example ``on_message``
+        maps to ``EventType.MESSAGE``); pass ``event_type`` when the function
+        name differs.
         """
 
-        # Support ``@client.event`` usage where the decorated function is passed
+        # Support ``@client.events.event`` bare usage where the decorated function is passed
         # as the first argument.
         if callable(event_type) and not isinstance(event_type, EventType):
             func = event_type  # type: ignore[assignment]
@@ -173,15 +189,25 @@ class EventDispatcher:
                 return False
         return False
 
+    def message_handler(self, callback):
+        """Register a handler for both ordinary and encrypted incoming messages."""
+        return self.event(EventType.INCOMING_MESSAGE)(callback)
+
     async def dispatch(self, event_name: EventType, *args, **kwargs) -> None:
         tasks = []
 
         listeners = self._event_listeners.get(event_name, [])
 
-        # method-based handler
+        # method-based handler: a subclass of the owning Client overrides the
+        # dispatcher's default no-op/log handler.
         method_name = f"on_{event_name.value}"
-        if hasattr(self, method_name):
-            listeners = list(listeners) + [getattr(self, method_name)]
+        handler = None
+        if self._owner is not None:
+            handler = getattr(self._owner, method_name, None)
+        if handler is None:
+            handler = getattr(self, method_name, None)
+        if handler is not None:
+            listeners = list(listeners) + [handler]
 
         for listener in listeners:
             tasks.append(
@@ -257,7 +283,7 @@ class EventDispatcher:
             event_data (DeliveryReceipt): Receives a ``DeliveryReceipt`` object with delivery information.
         """
         self.logger.info(
-            f"The message {event_data.message_id} is delivered to Thread ({event_data.thread_id})"
+            f"The message {event_data.message_ids} is delivered to Thread ({event_data.thread_id})"
         )
 
     async def on_mark_read(self, event_data: MarkRead):
@@ -320,7 +346,7 @@ class EventDispatcher:
         """
 
         self.logger.info(
-            f"{event_data.user_id} has seen messages in thread {event_data.thread_id}"
+            f"{event_data.sender_id} has seen messages in thread {event_data.thread_id}"
         )
 
     async def on_message_pinned(
@@ -341,7 +367,7 @@ class EventDispatcher:
 
         Args:
             event_data (ThreadMessagePin): Receives a ``ThreadMessagePin`` object.
-            message (MessageData): A ``MessageData` object with message data.
+            message (MessageData): A ``MessageData`` object with message data.
         """
         self.logger.info(message.adminText)
 
@@ -405,13 +431,19 @@ class EventDispatcher:
         )
 
     async def on_typing(self, event_data: Typing):
-        """Called When someone starts/stops typing
+        """Called when someone starts or stops typing.
 
         Args:
-            event_data (Typing): Receives a ``Typing`` object.
+            event_data (Typing): Receives a canonical ``Typing`` event.
         """
         self.logger.info(
-            f"{event_data.sender_id} {'is typing' if event_data.state else 'stopped typing'} in thread {event_data.thread_id}"
+            f"{event_data.sender_id} {'is typing' if event_data.is_typing else 'stopped typing'} in thread {event_data.thread_id}"
+        )
+
+    async def on_message_edited(self, event_data: EditEvent):
+        """Called when a message is edited."""
+        self.logger.info(
+            f"{event_data.sender_id} edited message {event_data.message_id} in thread {event_data.thread_id}"
         )
 
     async def on_thread_action(self, event_data: ThreadAction):

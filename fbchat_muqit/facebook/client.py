@@ -13,15 +13,11 @@ from puremagic import from_string
 from msgspec.json import Decoder
 
 
-from ..state import State
-from ..muqit import Mqtt
-from ..logging.logger import FBChatLogger, get_logger 
 from ..exception.errors import APIError, LoginError, ParsingError, ValidationError
 from ..models.message import Mention
 from .response_parser import PictureUploadResponse, Privacy, Audience, OverridenPrivacy, PrivacyRow,ResponsePostData, extract_privacy_data
 
 from ..utils.utils import now, generate_uuid
-from ..models.deltas.parser import MessageParser
 
 class FBReaction(Enum):
     LIKE = "1635855486666999"
@@ -58,26 +54,24 @@ def post_attachments(picture_ids: Optional[List[str]] = None, video_ids: Optiona
 
 
 class FacebookClient:
-    """`FacebookClient` handles facebook posts, reaction, friend request etc. and for publishing post, commenting and reacting to Facebook posts."""
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self._state: Optional[State] = None
-        self._uid: str = ""
-        self._name: str = ""
-        self._parser = MessageParser(self.logger)
-        self.logger: FBChatLogger = get_logger()
-        self._mqtt: Optional[Mqtt] = None
+    """Facebook operations: posts, reactions, photo uploads and friend requests.
+
+    Owned by ``Client`` and exposed as ``client.facebook``.
+    """
+    def __init__(self, client) -> None:
+        self._client = client
+        self.logger = client.logger
         self._client_mutation_id = 0
-        # response parser 
+        # response parser
         self._privacyResponse_decoder = Decoder(type=OverridenPrivacy, strict=False)
         self._picture_upload_dec = Decoder(type=PictureUploadResponse, strict=False)
-        self._post_create_dec = Decoder(type=ResponsePostData, strict=False) 
+        self._post_create_dec = Decoder(type=ResponsePostData, strict=False)
         # needed in headers for video upload
         self._origin = "https://www.facebook.com"
         self._referer = "https://www.facebook.com/"
-        if self._state:
-            self._origin = f"https://{self._state._host}"
-            self._referer = f"https://{self._state._host}/"
+        if self._client._state:
+            self._origin = f"https://{self._client._state._host}"
+            self._referer = f"https://{self._client._state._host}/"
 
 
     def get_mutation_id(self)-> str:
@@ -93,7 +87,7 @@ class FacebookClient:
             user_id (str): The user's id you want to accept or reject the friend requests.
             accept_request (bool): Accepts the friend request if true else rejects it.
         """
-        if not self._state:
+        if not self._client._state:
             raise LoginError("Client is not logged in yet. `State` class is not initialised yet")
         ts = str(now())
         variables = {
@@ -102,7 +96,7 @@ class FacebookClient:
                 "click_proof_validation_result": "{\"validated\":true}",
                 "friend_requester_id": user_id,   # The friend request sender
                 "friending_channel": "FRIENDS_HOME_REQUESTS",
-                "actor_id": self._uid,   # <-- your own ID (Client)
+                "actor_id": self._client._uid,   # <-- your own ID (Client)
                 "client_mutation_id": self.get_mutation_id(),  
                 },
                 "scale": 3,
@@ -124,7 +118,7 @@ class FacebookClient:
 
         data["variables"] = json.dumps(variables)
 
-        await self._state._post("https://www.facebook.com/api/graphql/", data=data, no_response=True)
+        await self._client._state._post("https://www.facebook.com/api/graphql/", data=data, no_response=True)
 
 
     async def send_friend_request(self, user_ids: List[str]):
@@ -145,15 +139,15 @@ class FacebookClient:
                     "friend_requestee_ids": user_ids,
                     "friending_channel": "FRIENDS_HOME_MAIN",
                     "warn_ack_for_ids": [],
-                    "actor_id": self._uid,
+                    "actor_id": self._client._uid,
                     "client_mutation_id": self.get_mutation_id()
                     },
                 "scale": 3
                 }),
             "doc_id": "24974393785534352"
             }   
-        if self._state:
-            await self._state._post("/api/graphql/", data=data, no_response=True)
+        if self._client._state:
+            await self._client._state._post("/api/graphql/", data=data, no_response=True)
     
     async def unfriend(self, user_id: str):
         """Unfriend a friend using their Id.
@@ -170,15 +164,15 @@ class FacebookClient:
                     "input": {
                         "source": "bd_profile_button",
                         "unfriended_user_id": user_id,
-                        "actor_id": self._uid,
+                        "actor_id": self._client._uid,
                         "client_mutation_id": self.get_mutation_id()
                         },
                     "scale": 3
                     }),
                 "doc_id": "24028849793460009"
                 }
-        if self._state:
-            await self._state._post("/api/graphql/", data=data, raw=True)
+        if self._client._state:
+            await self._client._state._post("/api/graphql/", data=data, raw=True)
 
     async def cancel_friend_request(self, user_id: str):
         """Cancel a friend request that you sent using the requested to user Id.
@@ -196,7 +190,7 @@ class FacebookClient:
                     "click_correlation_id": str(now()),
                     "click_proof_validation_result": "{\"validated\":true}",
                     "friending_channel": "PROFILE_BUTTON",
-                    "actor_id": self._uid,
+                    "actor_id": self._client._uid,
                     "client_mutation_id": self.get_mutation_id()
                     },
                 "scale": 3
@@ -204,8 +198,8 @@ class FacebookClient:
             "doc_id": "24453541284254355"
             }
 
-        if self._state:
-            await self._state._post("/api/graphql/", data=data, raw=True)
+        if self._client._state:
+            await self._client._state._post("/api/graphql/", data=data, raw=True)
 
 
 
@@ -217,7 +211,7 @@ class FacebookClient:
             post_id (Optional[int]): The Id of post to react. (feedback_id or post_id one of them must be provided)
             reaction (FBReaction): The reaction to react with (LOVE, HAHA, SAD e.g.)
         """
-        if not self._state:
+        if not self._client._state:
             raise LoginError("Client is not logged in yet. `State` class is not initialised yet")
         if not feedback_id and not post_id:
             raise ValidationError("Either 'feedback_id' or 'post_id' must be provided to react to Facebook post.")
@@ -226,7 +220,7 @@ class FacebookClient:
             feedback_id = base64.b64encode(post_id.to_bytes((post_id.bit_length() + 7) // 8, byteorder='big')).decode('utf-8')
 
         data = {
-            "lsd": self._state._lsd,
+            "lsd": self._client._state._lsd,
             "fb_api_caller_class": "RelayModern",
             "fb_api_req_friendly_name": "CometUFIFeedbackReactMutation",
             "server_timestamps": True,
@@ -239,7 +233,7 @@ class FacebookClient:
                     "is_tracking_encrypted": True,
                     "tracking": [],  # intentionally left empty
                     "session_id": generate_uuid(),
-                    "actor_id": self._uid,
+                    "actor_id": self._client._uid,
                     "client_mutation_id": self.get_mutation_id()
                     },
             "useDefaultActor": False,
@@ -248,7 +242,7 @@ class FacebookClient:
             "doc_id": "24034997962776771"
         }
 
-        await self._state._post("/api/graphql/", data=data, no_response=True)
+        await self._client._state._post("/api/graphql/", data=data, no_response=True)
 
     async def _pick_container_query(self, privacy_writer_id, privacy = None):
         data = {
@@ -263,13 +257,13 @@ class FacebookClient:
                 }),
             "doc_id": "24820345800985339",
         }
-        if self._state:
-            await self._state._post("/api/graphql/", data=data, no_response=True)
+        if self._client._state:
+            await self._client._state._post("/api/graphql/", data=data, no_response=True)
 
 
 
     async def _get_privacy_writer(self):
-        if not self._state:
+        if not self._client._state:
             raise LoginError("Client is not logged in yet. `State` class is not initialised yet")
         data = {
                 "fb_api_caller_class": "RelayModern",
@@ -279,7 +273,7 @@ class FacebookClient:
                     "hasStory": False,
                     "isBizWeb": False,
                     "privacySelectorRenderLocation": "COMET_COMPOSER",
-                    "profileID": self._uid,
+                    "profileID": self._client._uid,
                     "scale": 3,
                     "storyID": "",
                     "__relay_internal__pv__FeedComposerComet_isGenAILabelEnabledrelayprovider": False,
@@ -289,7 +283,7 @@ class FacebookClient:
                 "doc_id": "32319398104317803"                
             }
             
-        r = await self._state._post("/api/graphql/", data=data, raw=True)
+        r = await self._client._state._post("/api/graphql/", data=data, raw=True)
         # self.logger.info(f"{r[:700]}")
         # with open("privacy_writer.txt", "w") as f:
         #     f.write(r.decode())
@@ -303,10 +297,10 @@ class FacebookClient:
 
 
     async def _setPrivacyWriter(self, ids: List, privacyWriter: PrivacyRow, isAllow = False, isDeny = False, base_state = None)-> Privacy | None:
-        if not self._state:
+        if not self._client._state:
             raise LoginError("Client is not logged in yet. `State` class is not initialised yet")
         data = {
-                "lsd": self._state._lsd,
+                "lsd": self._client._state._lsd,
                 "fb_api_caller_class": "RelayModern",
                 "fb_api_req_friendly_name": "refetchCometPrivacySelectorNonAutosavePickerQuery",
                 "server_timestamps": True,
@@ -326,7 +320,7 @@ class FacebookClient:
                 }
 
          
-        r = await self._state._post("/api/graphql/", data=data, raw=True)
+        r = await self._client._state._post("/api/graphql/", data=data, raw=True)
         if base_state:
             return
         r = self._privacyResponse_decoder.decode(r)
@@ -384,7 +378,7 @@ class FacebookClient:
         Returns:
             str: If successfully published the post returns post's feedback Id (base64 encoded post id) or post Id.
         """
-        if not self._state:
+        if not self._client._state:
             raise LoginError("Client is not logged in yet. `State` class is not initialised yet")
         
         # Build attachments list
@@ -444,7 +438,7 @@ class FacebookClient:
             "event_share_metadata": {
                 "surface": "newsfeed",
                 },
-            "actor_id": self._uid,
+            "actor_id": self._client._uid,
             "client_mutation_id": "1",
             },
             "feedLocation": "NEWSFEED",
@@ -495,7 +489,7 @@ class FacebookClient:
         }
 
         data = {
-            "lsd": self._state._lsd,
+            "lsd": self._client._state._lsd,
             "fb_api_caller_class": "RelayModern",
             "fb_api_req_friendly_name": "ComposerStoryCreateMutation",
             "server_timestamps": True,
@@ -511,7 +505,7 @@ class FacebookClient:
                 "Origin": self._origin,
                 "Referer":  self._referer
                 }
-        r = await self._state._post("/api/graphql/", data=data, raw=True, header_type="publish_post", headers=headers)
+        r = await self._client._state._post("/api/graphql/", data=data, raw=True, header_type="publish_post", headers=headers)
         try:
             r = self._post_create_dec.decode(r)
         except Exception as e:
@@ -536,7 +530,7 @@ class FacebookClient:
         Returns:
             str : Upload response containing photoID
         """
-        if not self._state:
+        if not self._client._state:
             raise LoginError("Client is not logged in yet. `State` class is not initialised yet")
         
         # Generate upload ID
@@ -552,9 +546,9 @@ class FacebookClient:
             mimtype = from_string(file_data, True)
 
         data = {
-                "lsd": self._state._lsd,
+                "lsd": self._client._state._lsd,
                 "source": "8",
-                "profile_id": self._uid,
+                "profile_id": self._client._uid,
                 "waterfallxapp": "comet",
                 "upload_id": upload_id
                 }
@@ -567,7 +561,7 @@ class FacebookClient:
                 "Sec-Fetch-Site": "same-site",
                 }
         
-        response = await self._state._post(url, data=data, files=files, raw=True, headers=headers)
+        response = await self._client._state._post(url, data=data, files=files, raw=True, headers=headers)
         response = self._picture_upload_dec.decode(response[response.index(b'{'):])
         return response.payload.photoID
         
@@ -626,7 +620,7 @@ class FacebookClient:
     #
     # async def _get_video_upload_config(self) -> dict:
     #     """Get video uploader configuration."""
-    #     if not self._state:
+    #     if not self._client._state:
     #         raise LoginError("Client is not logged in yet.")
     #
     #     data = {
@@ -634,14 +628,14 @@ class FacebookClient:
     #         "fb_api_req_friendly_name": "useCometVideoUploaderConfigQuery",
     #         "server_timestamps": True,
     #         "variables": json.dumps({
-    #             "actorID": self._uid,
+    #             "actorID": self._client._uid,
     #             "entryPoint": "feed",
     #             "targetID": ""
     #         }),
     #         "doc_id": "9734072893355148"
     #     }
     #
-    #     response = await self._state._post(
+    #     response = await self._client._state._post(
     #         "/api/graphql/",
     #         data=data,
     #         raw=True
@@ -655,7 +649,7 @@ class FacebookClient:
     #
     # async def _get_media_upload_config(self) -> dict:
     #     """Get media upload configuration."""
-    #     if not self._state:
+    #     if not self._client._state:
     #         raise LoginError("Client is not logged in yet.")
     #
     #
@@ -669,7 +663,7 @@ class FacebookClient:
     #         "doc_id": "24229633186643574"
     #     }
     #
-    #     response = await self._state._post("/api/graphql/", data=data, raw=True) 
+    #     response = await self._client._state._post("/api/graphql/", data=data, raw=True)
     #
     #     media = json.loads(response.decode())
     #     media = media["data"]["media_upload_config"]
@@ -682,7 +676,7 @@ class FacebookClient:
     #
     # async def _start_video_upload(self, file_size: int, config: dict) -> dict:
     #     """Start video upload session and get video_id."""
-    #     if not self._state:
+    #     if not self._client._state:
     #         raise LoginError("Client is not logged in yet.")
     #
     #     waterfall_id = generate_uuid().replace("-", "")
@@ -690,7 +684,7 @@ class FacebookClient:
     #     # the form data for start request
     #     form_data = {
     #         "waterfall_id": waterfall_id,
-    #         "target_id": self._uid,
+    #         "target_id": self._client._uid,
     #         "source": "newsfeed_composer",
     #         "composer_entry_point_ref": "feed",
     #         "supports_chunking": "true",
@@ -701,19 +695,19 @@ class FacebookClient:
     #         "partition_end_offset": str(file_size),
     #         "composer_dialog_version": "V2",
     #         "video_publisher_action_source": "",
-    #         "lsd": self._state._lsd,
+    #         "lsd": self._client._state._lsd,
     #     }
     #     headers = {
     #             "Sec-Fetch-Mode": "cors",
     #             "Sec-Fetch-Site": "same-origin",
-    #             "X-Fb-Lsd": self._state._lsd,
+    #             "X-Fb-Lsd": self._client._state._lsd,
     #             "X-fb-video-waterfall_id": waterfall_id,
     #             }
     #
     #     # Start URL from config
-    #     start_url = config.get("start_uri", f"https://{self._state._host}/ajax/video/upload/requests/start/")
+    #     start_url = config.get("start_uri", f"https://{self._client._state._host}/ajax/video/upload/requests/start/")
     #
-    #     response = await self._state._post(start_url + f"?av={self._uid}&__a=1", data=form_data, raw=True, headers=headers)
+    #     response = await self._client._state._post(start_url + f"?av={self._client._uid}&__a=1", data=form_data, raw=True, headers=headers)
     #
     #     # Parse response
     #     # remove "for (;;);" by 9: to parse to json
@@ -731,14 +725,14 @@ class FacebookClient:
     #
     #
     # async def _prepare_for_upload_chunk(self, upload_url):
-    #     if not self._state:
+    #     if not self._client._state:
     #         raise LoginError("Client is not logged in yet.")
-    #     data = { "fb_dtsg_ag": self._state._fb_dtsg_ag, "jazoest": self._state._jazoest_async }
-    #     await self._state._get(upload_url, params=data)
+    #     data = { "fb_dtsg_ag": self._client._state._fb_dtsg_ag, "jazoest": self._client._state._jazoest_async }
+    #     await self._client._state._get(upload_url, params=data)
     #
     #
     # async def _get_request_access(self, upload_url, params):
-    #     if not self._state:
+    #     if not self._client._state:
     #         raise LoginError("Client is not logged in yet.")
     #     headers = {
     #             "Access-Control-Request-Headers": "composer_session_id,end_offset,id,offset,product_media_id,start_offset,x-entity-length,x-entity-name,x-entity-type,x-total-asset-size",
@@ -750,7 +744,7 @@ class FacebookClient:
     #             "Referer": self._referer
     #             }
     #
-    #     await self._state._option(upload_url, params, headers)
+    #     await self._client._state._option(upload_url, params, headers)
     #
     #
     # async def _upload_video_chunk(
@@ -763,13 +757,13 @@ class FacebookClient:
     #     end_offset: str,
     #     video_size: str
     # ) -> str:
-    #     if not self._state:
+    #     if not self._client._state:
     #         raise LoginError("Client is not logged in yet.")
     #
     #     # From response 5: {"h":"1:MTAwMDA3MDgyMS5tcDQ=:video/mp4:..."}
     #     # Prepare headers for chunk upload
     #     fileData = {"": video_data}
-    #     data = {"lsd": self._state._lsd, "__aaid": "0"}
+    #     data = {"lsd": self._client._state._lsd, "__aaid": "0"}
     #     headers = {
     #             "Content-Length": video_size,
     #             "Composer_session_id": waterfall_id,
@@ -790,7 +784,7 @@ class FacebookClient:
     #
     #     await self._get_request_access(upload_url, data)
     #
-    #     response = await self._state._post(upload_url, data={}, params=data, files=fileData, raw=True, headers=headers) #type: ignore
+    #     response = await self._client._state._post(upload_url, data={}, params=data, files=fileData, raw=True, headers=headers) #type: ignore
     #     result = json.loads(response.decode())
     #     self.logger.debug(f"Received Upload Handler: {result}")
     #     upload_handle = result.get("h")  # This is the chunk upload handle 
@@ -809,13 +803,13 @@ class FacebookClient:
     #     file_size: int
     # ) -> dict:
     #     """Finalize video upload after chunks are uploaded."""
-    #     if not self._state:
+    #     if not self._client._state:
     #         raise LoginError("Client is not logged in yet.")
     #
     #     # receive endpoint
     #     form_data = {
     #         "waterfall_id": waterfall_id,
-    #         "target_id": self._uid,
+    #         "target_id": self._client._uid,
     #         "video_id": video_id,
     #         "source": "newsfeed_composer",
     #         "composer_entry_point_ref": "feed",
@@ -828,18 +822,18 @@ class FacebookClient:
     #         "upload_speed": "741605.047318612",  # Calculate based on actual speed
     #         "fbuploader_video_file_chunk": upload_handle,
     #         "composer_dialog_version": "V2",
-    #         "lsd": self._state._lsd,
+    #         "lsd": self._client._state._lsd,
     #     }
     #     headers = {
-    #             "X-Fb-Lsd": self._state._lsd,
+    #             "X-Fb-Lsd": self._client._state._lsd,
     #             "X-fb-video-waterfall_id": waterfall_id,
     #             "Sec-Fetch-Mode": "cors",
     #             "Sec-Fetch-Site": "same-origin",
     #             }
     #
-    #     receive_url = config.get("receive_uri", f"https://{self._state._host}/ajax/video/upload/requests/receive/")
+    #     receive_url = config.get("receive_uri", f"https://{self._client._state._host}/ajax/video/upload/requests/receive/")
     #
-    #     response = await self._state._post(receive_url + f"?av={self._uid}&__a=1", data=form_data, raw=True, headers=headers)
+    #     response = await self._client._state._post(receive_url + f"?av={self._client._uid}&__a=1", data=form_data, raw=True, headers=headers)
     #
     #     # remove "for (;;);"
     #     print("res: ", response)
@@ -857,7 +851,7 @@ class FacebookClient:
     #     Returns:
     #         Optional[int]: Video ID if successful, None if failed
     #     """
-    #     if not self._state:
+    #     if not self._client._state:
     #         raise LoginError("Client is not logged in yet.")
     #
     #     try:
@@ -909,7 +903,7 @@ class FacebookClient:
     #         upload_handle = await self._upload_video_chunk(
     #             upload_url,
     #             video_id=video_id,
-    #             video_data=(os.path.basename(file_path), video_data, self._state._magic.from_file(file_path)),
+    #             video_data=(os.path.basename(file_path), video_data, self._client._state._magic.from_file(file_path)),
     #             waterfall_id=waterfall_id,
     #             start_offset=start_offset,
     #             end_offset=end_offset,

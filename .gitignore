@@ -5,8 +5,15 @@ __pycache__/
 .venv/
 poetry.lock
 test.html
-ep.py
-a.py
 dist/
 build/
 *.egg-info/
+
+
+# Internal development files and tests (not published to GitHub).
+.claude/
+design/
+tests/
+.pytest_cache/
+fbchat_muqit_testing.py
+*.log
